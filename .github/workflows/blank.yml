@@ -9,14 +9,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Locate and Prepare Project
         run: |
           if [ -f "settings.gradle" ]; then
             mkdir -p folio_src
             cp -r app build.gradle settings.gradle gradle.properties folio_src/
           else
-            ZIP_FILE=$(find . -maxdepth 4 -iname "*.zip" | sort -V | tail -n 1)
-            echo "Building from: $ZIP_FILE"
+            ZIP_FILE=$(find . -maxdepth 4 -iname "*.zip" -print0 | while IFS= read -r -d '' f; do
+              ts=$(git log -1 --format="%ct" -- "$f" 2>/dev/null || echo 0)
+              echo "$ts $f"
+            done | sort -rn | head -n 1 | cut -d' ' -f2-)
+            echo "Building from latest uploaded zip: $ZIP_FILE"
             if [ -n "$ZIP_FILE" ]; then
               unzip -o "$ZIP_FILE" -d folio_src
             else
