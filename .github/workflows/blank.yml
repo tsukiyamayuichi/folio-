@@ -11,37 +11,88 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Locate and Prepare Project
+
+      - name: Locate and Prepare Latest Project
         run: |
-          if [ -f "settings.gradle" ]; then
-            mkdir -p folio_src
-            cp -r app build.gradle settings.gradle gradle.properties folio_src/
-          else
-            ZIP_FILE=$(find . -maxdepth 4 -iname "*.zip" -print0 | while IFS= read -r -d '' f; do
-              ts=$(git log -1 --format="%ct" -- "$f" 2>/dev/null || echo 0)
-              echo "$ts $f"
-            done | sort -rn | head -n 1 | cut -d' ' -f2-)
-            echo "Building from latest uploaded zip: $ZIP_FILE"
-            if [ -n "$ZIP_FILE" ]; then
-              unzip -o "$ZIP_FILE" -d folio_src
-            else
-              GRADLE_DIR=$(dirname "$(find . -maxdepth 4 -name "settings.gradle" | head -n 1)")
-              mkdir -p folio_src
-              cp -r "$GRADLE_DIR"/* folio_src/
-            fi
-          fi
+          python3 - << 'PY'
+          import os, re, shutil, subprocess, zipfile
+
+          if os.path.isfile("settings.gradle") and os.path.isdir("app"):
+              os.makedirs("folio_src", exist_ok=True)
+              for item in ("app", "build.gradle", "settings.gradle", "gradle.properties"):
+                  if os.path.isdir(item):
+                      shutil.copytree(item, os.path.join("folio_src", item), dirs_exist_ok=True)
+                  elif os.path.isfile(item):
+                      shutil.copy2(item, os.path.join("folio_src", item))
+              print("Prepared directly from repo root.")
+          else:
+              zips = []
+              for root, dirs, files in os.walk("."):
+                  dirs[:] = [d for d in dirs if d not in (".git", "folio_src")]
+                  for f in files:
+                      if f.lower().endswith(".zip"):
+                          zips.append(os.path.join(root, f))
+
+              if not zips:
+                  raise SystemExit("ERROR: No .zip file found in repository!")
+
+              def ver_tuple(path):
+                  m = re.search(r"v(\d+)(?:\.(\d+))?(?:\.(\d+))?", os.path.basename(path), re.I)
+                  if not m:
+                      return (0, 0, 0)
+                  return tuple(int(x or 0) for x in m.groups())
+
+              def git_ts(path):
+                  try:
+                      out = subprocess.check_output(
+                          ["git", "log", "-1", "--format=%ct", "--", path],
+                          text=True, stderr=subprocess.DEVNULL
+                      ).strip()
+                      return int(out) if out.isdigit() else 0
+                  except Exception:
+                      return 0
+
+              ranked = sorted(zips, key=lambda p: (ver_tuple(p), git_ts(p)))
+              for p in ranked:
+                  print(f"Found ZIP: {p} | ver={ver_tuple(p)} | ts={git_ts(p)}")
+
+              chosen = ranked[-1]
+              print(f">>> SELECTED ZIP: {chosen}")
+              if os.path.exists("folio_src"):
+                  shutil.rmtree("folio_src")
+              os.makedirs("folio_src", exist_ok=True)
+              with zipfile.ZipFile(chosen, "r") as zf:
+                  zf.extractall("folio_src")
+
+          ver = "latest"
+          bg_path = os.path.join("folio_src", "app", "build.gradle")
+          if os.path.isfile(bg_path):
+              txt = open(bg_path, encoding="utf-8").read()
+              m = re.search(r'versionName\s+"([^"]+)"', txt)
+              if m:
+                  ver = m.group(1)
+          print(f">>> BUILDING APP VERSION: {ver}")
+          env_file = os.environ.get("GITHUB_ENV")
+          if env_file:
+              with open(env_file, "a", encoding="utf-8") as ef:
+                  ef.write(f"APP_VER={ver}\n")
+          PY
+
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+
       - name: Build Debug APK
         working-directory: folio_src
         run: gradle assembleDebug
+
       - name: Upload FOLIO.OS APK
         uses: actions/upload-artifact@v4
         with:
-          name: FOLIO-OS-v1.1.1-APK
+          name: FOLIO-OS-v${{ env.APP_VER }}-APK
           path: folio_src/app/build/outputs/apk/debug/app-debug.apk
